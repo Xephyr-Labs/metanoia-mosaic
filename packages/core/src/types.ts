@@ -48,7 +48,13 @@ export type ChatbotOptions = {
     /** @deprecated OpenAI-only extension; not sent to DeepInfra or OpenRouter. */
     promptCacheKey?: string;
   };
-  storage?: { type?: "sqlite" | "postgres"; filename?: string; connectionString?: string };
+  storage?: {
+    type?: "sqlite" | "postgres";
+    filename?: string;
+    connectionString?: string;
+    /** PostgreSQL only: most connections this instance's pool opens (pg's default is 10). Keep it small on serverless hosts, where every copy has its own pool. */
+    max?: number;
+  };
   branding?: Branding;
   capabilities?: Capabilities;
   context?: ContextLimits;

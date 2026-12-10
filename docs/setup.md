@@ -133,7 +133,7 @@ For framework-specific server examples, see the [Next.js](frameworks/nextjs.md),
 SQLite is the default and is intended for one Node.js process. For shared deployments, configure PostgreSQL:
 
 ```js
-storage: { type: "postgres", connectionString: process.env.DATABASE_URL }
+storage: { type: "postgres", connectionString: process.env.DATABASE_URL, max: 2 }
 ```
 
 Use the trusted identity resolver to provide a stable user ID and a small profile containing only information useful for personalization. User preferences and saved memories are scoped to that identity. Automatic memory extraction is off by default; enable it with `personalization: { autoMemory: true }` when appropriate.

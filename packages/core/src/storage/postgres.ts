@@ -18,8 +18,8 @@ CREATE TABLE IF NOT EXISTS chatbot_rate_limits(instance_id text NOT NULL,user_id
 
 export class PostgresStore implements Store {
   private constructor(private pool:Pool){}
-  static async open(connectionString:string){
-    const store=new PostgresStore(new Pool({connectionString,application_name:"metanoia-chatbot"}));
+  static async open(connectionString:string,max?:number){
+    const store=new PostgresStore(new Pool({connectionString,application_name:"metanoia-chatbot",...(max!==undefined&&{max})}));
     let client:PoolClient|undefined;
     try{
       client=await store.pool.connect();
