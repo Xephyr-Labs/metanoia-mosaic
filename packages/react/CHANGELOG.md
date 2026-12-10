@@ -1,5 +1,11 @@
 # @metanoia/react
 
+## 0.8.0
+
+### Patch Changes
+
+- @metanoialabs/widget@0.8.0
+
 ## 0.7.0
 
 ### Minor Changes
