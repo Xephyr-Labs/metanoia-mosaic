@@ -43,8 +43,9 @@ export function createChatbot(options: ChatbotOptions): Chatbot {
   const instance = options.instanceId ?? "default";
   const storage = options.storage ?? {};
   if (storage.type === "postgres" && !storage.connectionString) throw new ChatbotError("invalid_config", "storage.connectionString is required for PostgreSQL.",500);
+  if (storage.max !== undefined && (!Number.isInteger(storage.max) || storage.max < 1)) throw new ChatbotError("invalid_config", "storage.max must be a whole number of at least 1.",500);
   let store!:Store;
-  const storeReady=(storage.type==="postgres"?PostgresStore.open(storage.connectionString!):Promise.resolve(new SqliteStore(storage.filename))).then(value=>{store=value;return value;});
+  const storeReady=(storage.type==="postgres"?PostgresStore.open(storage.connectionString!,storage.max):Promise.resolve(new SqliteStore(storage.filename))).then(value=>{store=value;return value;});
   void storeReady.catch(()=>undefined);
   const limits=options.context ?? {};
   const activeControllers=new Set<AbortController>(),activeCompletions=new Set<Promise<void>>();

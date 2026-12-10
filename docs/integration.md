@@ -42,7 +42,7 @@ The client has no browser DOM dependency. Your mobile app supplies authenticatio
 
 ## Storage and isolation
 
-The default SQLite database is `./data/chatbot.sqlite`; configure a different path with `storage.filename`. Each instance gets an instance ID namespace and each query is scoped to it and the resolved user. Keep one SQLite instance on one process. For shared state, use `storage: { type: "postgres", connectionString }`. PostgreSQL migrations run during initialization, and media is stored in the database by default.
+The default SQLite database is `./data/chatbot.sqlite`; configure a different path with `storage.filename`. Each instance gets an instance ID namespace and each query is scoped to it and the resolved user. Keep one SQLite instance on one process. For shared state, use `storage: { type: "postgres", connectionString }`. `storage.max` caps the connections the instance's pool opens (pg's default is 10); on serverless hosts every copy has its own pool, so keep it small and count it in the database's connection budget. PostgreSQL migrations run during initialization, and media is stored in the database by default.
 
 ## API behavior
 
