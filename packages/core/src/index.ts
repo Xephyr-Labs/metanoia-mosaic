@@ -7,7 +7,7 @@ import { buildMessages, estimateTokens, richResponseGuide } from "./context.js";
 import { createSuggestionFilter, inlineSuggestionGuide } from "./inline-suggestions.js";
 import type { Chatbot, ChatbotEvent, ChatbotOptions, ChatbotTool, InputGuardResult, UserIdentity, WidgetConfig } from "./types.js";
 import { inspectImage } from "./media.js";
-import { executeTool, parseToolArguments, providerTools } from "./tools.js";
+import { executeTool, fitToolOutput, parseToolArguments, providerTools, searchToolOutput, type ToolOutputStash } from "./tools.js";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
 function parseCookie(request: Request, name: string) { return request.headers.get("cookie")?.split(";").map(v=>v.trim()).find(v=>v.startsWith(name+"="))?.slice(name.length+1); }
@@ -399,6 +399,11 @@ export function createChatbot(options: ChatbotOptions): Chatbot {
       const search=options.capabilities?.webSearch;
       const requestTools=[...providerTools(toolList),...(search?.enabled?[{type:"openrouter:web_search",parameters:{engine:search.engine??"auto",max_results:search.maxResults??5,max_uses:search.maxUses??3,...(search.maxTotalResults?{max_total_results:search.maxTotalResults}:{}),...(search.allowedDomains?.length?{allowed_domains:search.allowedDomains}:{}),...(search.excludedDomains?.length?{excluded_domains:search.excludedDomains}:{})}}]:[])];
       let toolOutputRemaining=Math.max(0,toolReserve*3.7);
+      // Trimmed results stay here until the turn ends; the model can search them instead of losing what was cut.
+      const SEARCH_TOOL="search_tool_output",searchTool={name:SEARCH_TOOL,description:"Search the full output of tool results trimmed earlier in this turn. Returns matching items or lines not shown yet.",parameters:{type:"object",properties:{query:{type:"string",minLength:1,maxLength:200,description:"Keywords to look for."}},required:["query"],additionalProperties:false}};
+      const stash:ToolOutputStash[]=[],searchAvailable=!registeredTools.has(SEARCH_TOOL),searchLimit=Math.floor(toolReserve*3.7);
+      // shortcut: two searches per turn, each up to one tool reserve; make it a limit option if hosts need more.
+      let searchesLeft=2,searchOffered=false;
 
       const encoder=new TextEncoder();let accumulated="",usageIn=0,usageOut=0,cachedIn=0,hasUsage=false,outputTokensUsed=0;
       const callProvider=(includeTools:boolean)=>fetch(providerUrl,{method:"POST",signal:abort.signal,headers:{...options.provider.headers,"content-type":"application/json",authorization:`Bearer ${options.provider.apiKey}`},body:JSON.stringify({model:options.provider.model,messages:providerMessages,stream:true,...(options.provider.includeUsage===false?{}:{stream_options:{include_usage:true}}),...tokenLimit(Math.max(1,(limits.outputTokens??1000)-outputTokensUsed)),...(options.provider.compatibility==="openrouter"?{session_id:id,...(search?.enabled?{max_tool_calls:search.maxUses??3}:{})}:{}),...(includeTools&&requestTools.length?{tools:requestTools,tool_choice:"auto"}:{}),...(options.provider.compatibility==="openai"&&options.provider.promptCacheKey?{prompt_cache_key:options.provider.promptCacheKey}:{})})});
@@ -455,9 +460,14 @@ export function createChatbot(options: ChatbotOptions): Chatbot {
               const toolCalls=[...calls.entries()].sort((a,b)=>a[0]-b[0]).map(([,call])=>({...call,id:call.id||crypto.randomUUID()}));
               if(!toolCalls.length)break;
               toolRounds++;
-              if(toolRounds>maxToolCalls+1)throw new ChatbotError("tool_limit_reached","The assistant exceeded the tool-call limit.",502);
+              if(toolRounds>maxToolCalls+3)throw new ChatbotError("tool_limit_reached","The assistant exceeded the tool-call limit.",502);
               providerMessages.push({role:"assistant",content:null,tool_calls:toolCalls.map(call=>({id:call.id,type:"function",function:{name:call.name,arguments:call.arguments}}))});
-              for(const call of toolCalls){
+              for(const [position,call] of toolCalls.entries()){
+                if(searchOffered&&call.name===SEARCH_TOOL){
+                  let found="{\"error\":\"tool_limit_reached\"}";
+                  if(searchesLeft>0){searchesLeft--;try{found=searchToolOutput(stash,String(parseToolArguments(call.arguments,searchTool.parameters).query),searchLimit);}catch{found="{\"error\":\"invalid_tool_arguments\"}";}}
+                  providerMessages.push({role:"tool",tool_call_id:call.id,content:found});continue;
+                }
                 const tool=registeredTools.get(call.name);let result="{\"error\":\"tool_unavailable\"}";
                 callsMade++;
                 if(tool&&callsMade<=maxToolCalls){
@@ -471,11 +481,15 @@ export function createChatbot(options: ChatbotOptions): Chatbot {
                     await emit("tool_error",user,{name:tool.name,code:error instanceof ChatbotError?error.code:"tool_failed"});
                   }
                 }else if(tool){result="{\"error\":\"tool_limit_reached\"}";}
-                const boundedResult=result.slice(0,Math.floor(toolOutputRemaining));toolOutputRemaining=Math.max(0,toolOutputRemaining-boundedResult.length);
+                // Calls in this round split what is left, so the first one cannot crowd out the rest. A result that fits is kept whole;
+                // one that must be trimmed gets half its share while more calls could follow, so a later round is not starved.
+                const fullShare=Math.min(20_000,Math.floor(toolOutputRemaining/(toolCalls.length-position))),share=result.length>fullShare&&callsMade<maxToolCalls?Math.floor(fullShare/2):fullShare;
+                const fitted=fitToolOutput(result,share,`${typed} ${call.arguments}`,searchAvailable?` Call ${SEARCH_TOOL} with keywords to find the rest.`:""),boundedResult=fitted.text;
+                if(fitted.trimmed&&tool&&searchAvailable){stash.push({name:tool.name,parts:fitted.parts,shown:fitted.shown});if(!searchOffered){searchOffered=true;requestTools.push({type:"function",function:searchTool});}}toolOutputRemaining=Math.max(0,toolOutputRemaining-boundedResult.length);
                 providerMessages.push({role:"tool",tool_call_id:call.id,content:boundedResult||"Tool output omitted because the context reserve was reached."});
               }
               if(outputTokensUsed>=(limits.outputTokens??1000))throw new ChatbotError("output_limit_reached","The assistant reached the configured output limit.",502);
-              upstream=await callProvider(callsMade<maxToolCalls);
+              upstream=await callProvider(callsMade<maxToolCalls||(searchOffered&&searchesLeft>0));
               if(!upstream.ok||!upstream.body)throw new ChatbotError("provider_error","The assistant provider could not complete this request.",502);
             }
             const held=suggestionFilter?.flush();if(held){accumulated+=held;send("delta",{text:held});}
