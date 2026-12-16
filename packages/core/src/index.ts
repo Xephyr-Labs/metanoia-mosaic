@@ -365,10 +365,9 @@ export function createChatbot(options: ChatbotOptions): Chatbot {
     if(inputAvailable<1){await unlock();throw new ChatbotError("message_too_large","The image token reserve exceeds the configured context budget.",413);}
     const inlineSuggestions=!!(options.capabilities?.suggestions?.enabled&&options.capabilities.suggestions.inline);
     let built:Awaited<ReturnType<typeof buildMessages>>;
-    try{built=await buildMessages(store,instance,user,id,messageContent,[options.branding?.personality,options.capabilities?.richResponses?.enabled!==false?richResponseGuide:"",inlineSuggestions?inlineSuggestionGuide(options.capabilities?.suggestions?.count??3):""].filter(Boolean).join("\n\n"),{...limits,inputTokens:inputAvailable});}
+    try{built=await buildMessages(store,instance,user,id,messageContent,[options.branding?.personality,options.capabilities?.richResponses?.enabled!==false?richResponseGuide:"",inlineSuggestions?inlineSuggestionGuide(options.capabilities?.suggestions?.count??3):""].filter(Boolean).join("\n\n"),{...limits,inputTokens:inputAvailable},{history:priorContextMessages,summary:summarySnapshot});}
     catch(error){await unlock();if(error instanceof Error&&error.message==="message_too_large")throw new ChatbotError("message_too_large","This message exceeds the configured context budget.",413);throw error;}
     if(deletingUsers.has(ownerKey(user))){await unlock();throw new ChatbotError("conflict","User data is being deleted. Please retry shortly.",409);}
-    const estimate=built.estimate+imageReserve;
     const abort=new AbortController();
     activeControllers.add(abort);let finishActive!:()=>void;const activeCompletion=new Promise<void>(resolve=>{finishActive=resolve;});activeCompletions.add(activeCompletion);
     const key=ownerKey(user),userActive=activeByUser.get(key)??new Set();userActive.add({controller:abort,completion:activeCompletion});activeByUser.set(key,userActive);
@@ -379,35 +378,35 @@ export function createChatbot(options: ChatbotOptions): Chatbot {
     request.signal.addEventListener("abort",()=>abort.abort(request.signal.reason),{once:true});
     const timeout=setTimeout(()=>abort.abort(new Error("timeout")),options.provider.timeoutMs??60_000);
     try{
-      const userMessageQueue=[...priorContextMessages.filter(message=>message.role==="user"),{id:"current",role:"user",content:messageContent+(mediaIds.length?` [${mediaIds.length} image${mediaIds.length===1?"":"s"} attached]`:""),status:"complete",created_at:new Date().toISOString(),mediaIds}];
-      const normalized=(content:string)=>content.replace(/ \[\d+ images? attached\]$/,"" );
-      const pendingUsers=[...userMessageQueue];
+      const historicalMedia=new Map(priorContextMessages.map(m=>[m.id,m.mediaIds??[]]));
       const providerMessages:Array<Record<string,unknown>>=[];
       for(const item of built.messages){
         let content:unknown=item.content;
         if(item.role==="user"){
-          const index=pendingUsers.findIndex(stored=>normalized(stored.content)===normalized(item.content));
-          if(index>=0){
-            const [stored]=pendingUsers.splice(index,1),ids=stored!.id==="current"?(stored!.mediaIds??[]):(stored!.mediaIds??[]).filter(mediaId=>selectedHistoricImages.has(mediaId));
-            if(ids.length){const parts:Array<Record<string,unknown>>=[{type:"text",text:item.content}];for(const mediaId of ids){const media=await store.mediaForMessage(instance,user,mediaId,id);if(media)parts.push({type:"image_url",image_url:{url:`data:${media.mime};base64,${media.bytes.toString("base64")}`}});}if(parts.length>1)content=parts;}
-          }
+          const ids=item.sourceId===undefined?mediaIds:(historicalMedia.get(item.sourceId)??[]).filter(id=>selectedHistoricImages.has(id));
+          if(ids.length){const parts:Array<Record<string,unknown>>=[{type:"text",text:item.content}];for(const mediaId of ids){const media=await store.mediaForMessage(instance,user,mediaId,id);if(media)parts.push({type:"image_url",image_url:{url:`data:${media.mime};base64,${media.bytes.toString("base64")}`}});}if(parts.length>1)content=parts;}
         }
         providerMessages.push({role:item.role,content});
       }
       const providerUrl=new URL("chat/completions",options.provider.baseUrl.endsWith("/")?options.provider.baseUrl:options.provider.baseUrl+"/");
       const toolList=options.tools??[],registeredTools=new Map(toolList.map(tool=>[tool.name,tool])),maxToolCalls=options.maxToolCallsPerTurn??4;
       const search=options.capabilities?.webSearch;
-      const requestTools=[...providerTools(toolList),...(search?.enabled?[{type:"openrouter:web_search",parameters:{engine:search.engine??"auto",max_results:search.maxResults??5,max_uses:search.maxUses??3,...(search.maxTotalResults?{max_total_results:search.maxTotalResults}:{}),...(search.allowedDomains?.length?{allowed_domains:search.allowedDomains}:{}),...(search.excludedDomains?.length?{excluded_domains:search.excludedDomains}:{})}}]:[])];
+      const hostTools=[...providerTools(toolList),...(search?.enabled?[{type:"openrouter:web_search",parameters:{engine:search.engine??"auto",max_results:search.maxResults??5,max_uses:search.maxUses??3,...(search.maxTotalResults?{max_total_results:search.maxTotalResults}:{}),...(search.allowedDomains?.length?{allowed_domains:search.allowedDomains}:{}),...(search.excludedDomains?.length?{excluded_domains:search.excludedDomains}:{})}}]:[])];
       let toolOutputRemaining=Math.max(0,toolReserve*3.7);
       // Trimmed results stay here until the turn ends; the model can search them instead of losing what was cut.
       const SEARCH_TOOL="search_tool_output",searchTool={name:SEARCH_TOOL,description:"Search the full output of tool results trimmed earlier in this turn. Returns matching items or lines not shown yet.",parameters:{type:"object",properties:{query:{type:"string",minLength:1,maxLength:200,description:"Keywords to look for."}},required:["query"],additionalProperties:false}};
-      const stash:ToolOutputStash[]=[],searchAvailable=!registeredTools.has(SEARCH_TOOL),searchLimit=Math.floor(toolReserve*3.7);
-      // shortcut: two searches per turn, each up to one tool reserve; make it a limit option if hosts need more.
-      let searchesLeft=2,searchOffered=false;
+      const stash:ToolOutputStash[]=[],searchAvailable=!registeredTools.has(SEARCH_TOOL);
+      let searchesLeft=2;
+      const canSearch=()=>searchAvailable&&searchesLeft>0&&toolOutputRemaining>=160;
+      function availableTools(callsMade:number){
+        const tools=callsMade<maxToolCalls?[...hostTools]:[];
+        if(stash.length&&canSearch())tools.push({type:"function",function:searchTool});
+        return tools;
+      }
 
       const encoder=new TextEncoder();let accumulated="",usageIn=0,usageOut=0,cachedIn=0,hasUsage=false,outputTokensUsed=0;
-      const callProvider=(includeTools:boolean)=>fetch(providerUrl,{method:"POST",signal:abort.signal,headers:{...options.provider.headers,"content-type":"application/json",authorization:`Bearer ${options.provider.apiKey}`},body:JSON.stringify({model:options.provider.model,messages:providerMessages,stream:true,...(options.provider.includeUsage===false?{}:{stream_options:{include_usage:true}}),...tokenLimit(Math.max(1,(limits.outputTokens??1000)-outputTokensUsed)),...(options.provider.compatibility==="openrouter"?{session_id:id,...(search?.enabled?{max_tool_calls:search.maxUses??3}:{})}:{}),...(includeTools&&requestTools.length?{tools:requestTools,tool_choice:"auto"}:{}),...(options.provider.compatibility==="openai"&&options.provider.promptCacheKey?{prompt_cache_key:options.provider.promptCacheKey}:{})})});
-      const firstCall=callProvider(requestTools.length>0);
+      const callProvider=(requestTools:typeof hostTools)=>fetch(providerUrl,{method:"POST",signal:abort.signal,headers:{...options.provider.headers,"content-type":"application/json",authorization:`Bearer ${options.provider.apiKey}`},body:JSON.stringify({model:options.provider.model,messages:providerMessages,stream:true,...(options.provider.includeUsage===false?{}:{stream_options:{include_usage:true}}),...tokenLimit(Math.max(1,(limits.outputTokens??1000)-outputTokensUsed)),...(options.provider.compatibility==="openrouter"?{session_id:id,...(search?.enabled?{max_tool_calls:search.maxUses??3}:{})}:{}),...(requestTools.length?{tools:requestTools,tool_choice:"auto"}:{}),...(options.provider.compatibility==="openai"&&options.provider.promptCacheKey?{prompt_cache_key:options.provider.promptCacheKey}:{})})});
+      const firstCall=callProvider(availableTools(0));
       if(guardVerdict){
         firstCall.catch(()=>undefined);
         const verdict=await guardVerdict;
@@ -463,9 +462,17 @@ export function createChatbot(options: ChatbotOptions): Chatbot {
               if(toolRounds>maxToolCalls+3)throw new ChatbotError("tool_limit_reached","The assistant exceeded the tool-call limit.",502);
               providerMessages.push({role:"assistant",content:null,tool_calls:toolCalls.map(call=>({id:call.id,type:"function",function:{name:call.name,arguments:call.arguments}}))});
               for(const [position,call] of toolCalls.entries()){
-                if(searchOffered&&call.name===SEARCH_TOOL){
+                if(stash.length&&call.name===SEARCH_TOOL){
                   let found="{\"error\":\"tool_limit_reached\"}";
-                  if(searchesLeft>0){searchesLeft--;try{found=searchToolOutput(stash,String(parseToolArguments(call.arguments,searchTool.parameters).query),searchLimit);}catch{found="{\"error\":\"invalid_tool_arguments\"}";}}
+                  if(canSearch()){
+                    const searchLimit=Math.min(20_000,Math.floor(toolOutputRemaining/Math.max(searchesLeft,toolCalls.length-position)));
+                    searchesLeft--;
+                    try{
+                      const {query}=parseToolArguments(call.arguments,searchTool.parameters);
+                      found=searchToolOutput(stash,String(query),searchLimit);
+                    }catch{found=JSON.stringify({error:"invalid_tool_arguments"});}
+                  }
+                  toolOutputRemaining=Math.max(0,toolOutputRemaining-found.length);
                   providerMessages.push({role:"tool",tool_call_id:call.id,content:found});continue;
                 }
                 const tool=registeredTools.get(call.name);let result="{\"error\":\"tool_unavailable\"}";
@@ -483,13 +490,18 @@ export function createChatbot(options: ChatbotOptions): Chatbot {
                 }else if(tool){result="{\"error\":\"tool_limit_reached\"}";}
                 // Calls in this round split what is left, so the first one cannot crowd out the rest. A result that fits is kept whole;
                 // one that must be trimmed gets half its share while more calls could follow, so a later round is not starved.
-                const fullShare=Math.min(20_000,Math.floor(toolOutputRemaining/(toolCalls.length-position))),share=result.length>fullShare&&callsMade<maxToolCalls?Math.floor(fullShare/2):fullShare;
-                const fitted=fitToolOutput(result,share,`${typed} ${call.arguments}`,searchAvailable?` Call ${SEARCH_TOOL} with keywords to find the rest.`:""),boundedResult=fitted.text;
-                if(fitted.trimmed&&tool&&searchAvailable){stash.push({name:tool.name,parts:fitted.parts,shown:fitted.shown});if(!searchOffered){searchOffered=true;requestTools.push({type:"function",function:searchTool});}}toolOutputRemaining=Math.max(0,toolOutputRemaining-boundedResult.length);
+                const fullShare=Math.min(20_000,Math.floor(toolOutputRemaining/(toolCalls.length-position)));
+                const allowSearch=canSearch()&&fullShare>=320;
+                const share=result.length>fullShare&&(callsMade<maxToolCalls||allowSearch)?Math.floor(fullShare/2):fullShare;
+                const hint=allowSearch?` Call ${SEARCH_TOOL} with keywords to find the rest.`:"";
+                const fitted=fitToolOutput(result,share,`${typed} ${call.arguments}`,hint);
+                const boundedResult=fitted.text;
+                if(fitted.trimmed&&tool&&canSearch())stash.push({name:tool.name,parts:fitted.parts,shown:fitted.shown});
+                toolOutputRemaining=Math.max(0,toolOutputRemaining-boundedResult.length);
                 providerMessages.push({role:"tool",tool_call_id:call.id,content:boundedResult||"Tool output omitted because the context reserve was reached."});
               }
               if(outputTokensUsed>=(limits.outputTokens??1000))throw new ChatbotError("output_limit_reached","The assistant reached the configured output limit.",502);
-              upstream=await callProvider(callsMade<maxToolCalls||(searchOffered&&searchesLeft>0));
+              upstream=await callProvider(availableTools(callsMade));
               if(!upstream.ok||!upstream.body)throw new ChatbotError("provider_error","The assistant provider could not complete this request.",502);
             }
             const held=suggestionFilter?.flush();if(held){accumulated+=held;send("delta",{text:held});}
