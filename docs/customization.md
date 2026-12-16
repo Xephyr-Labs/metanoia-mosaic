@@ -32,7 +32,7 @@ The launcher supports `bubble` and `button`. Colors accept CSS color values; uns
 
 ## Conversation-aware suggestion pills
 
-`branding.suggestedPrompts` provides static prompts on the welcome screen. To show contextual follow-up pills after assistant replies, enable suggestions in the server configuration:
+`branding.suggestedPrompts` shows up to four starters in an empty chat. Selecting one fills the composer for review. Starters hide while you type or attach files, and return when you clear the draft. Only the latest reply shows suggested follow-ups. To show contextual follow-up pills after assistant replies, enable suggestions in the server configuration:
 
 ```ts
 capabilities: {

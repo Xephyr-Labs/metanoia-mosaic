@@ -29,7 +29,7 @@ export type Branding = {
 };
 
 export type ContextLimits = {
-  inputTokens?: number; outputTokens?: number; recentMessages?: number;
+  inputTokens?: number; outputTokens?: number; recentMessages?: number; historyTokens?: number;
   summaryAfterMessages?: number; memoryCount?: number; memoryChars?: number;
   imageTokenReserve?: number; personalizationTokens?: number; toolTokenReserve?: number;
 };

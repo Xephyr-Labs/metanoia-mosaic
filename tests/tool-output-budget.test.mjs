@@ -130,3 +130,13 @@ test('ranking prefers rare query words, and matches short tokens and plurals',()
  const stash=[{name:'t',parts:['order 5 failed','invoice 6 paid'],shown:new Set()}];
  assert.match(searchToolOutput(stash,'orders',500),/order 5 failed/);
 });
+
+test('searches share the tool reserve and exhausted search disappears from the request',async()=>{
+ const search={name:'search_tool_output',args:{query:'shipped'}};
+ const {sent}=await scriptedTurn('List orders',[tool('orders',orders)],[{name:'orders'},search,search]);
+ const last=sent.at(-1);
+ assert.ok(last.toolMessages.join('').length<=800*3.7);
+ assert.match(last.toolMessages[1],/shipped/);
+ assert.match(last.toolMessages[2],/shipped/);
+ assert.deepEqual(last.tools,['orders']);
+});

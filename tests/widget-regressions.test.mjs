@@ -153,3 +153,51 @@ test('streaming follows the bottom only while the reader is there',async()=>{con
   top=770;await chunk('two');assert.equal(top,1000,'within 40px of the bottom: a chunk follows');
   streamController.close();await tick();
  }finally{widget.destroy();}});
+
+test('starters fill a draft, Back preserves it, and only the latest suggestions remain',async()=>{
+ const host=setup(),widget=mount(host,{endpoint:'/api',suggestedPrompts:['Start here']});
+ try{
+  await widget.ready;
+  const root=host.shadowRoot;
+  root.querySelector('.prompts button').click();
+  assert.equal(posted,0);
+  root.querySelector('.toolbar button').click();await tick();
+  root.querySelector('.back').click();
+  assert.equal(root.querySelector('textarea').value,'Start here');
+  send(host);await tick();
+  assert.doesNotMatch(root.querySelector('.messages').textContent,/Start here/);
+  send(host,'Again');await tick();
+  assert.equal(root.querySelectorAll('.prompts button').length,1);
+  root.querySelector('.toolbar button').click();await tick();
+  assert.equal(root.querySelector('.row button').getAttribute('aria-current'),'true');
+ }finally{widget.destroy();}
+});
+
+test('an empty saved conversation offers starters again',async()=>{
+ const host=setup(),base=globalThis.fetch;
+ globalThis.fetch=(url,init)=>String(url).endsWith('/chat')?Response.json({messages:[]}):base(url,init);
+ const widget=mount(host,{endpoint:'/api',suggestedPrompts:['Start here']});
+ try{
+  await widget.ready;
+  host.shadowRoot.querySelectorAll('.toolbar button')[2].click();await tick();
+  assert.equal(host.shadowRoot.querySelector('.prompts button')?.textContent,'Start here');
+ }finally{widget.destroy();}
+});
+
+test('the open phone sheet follows keyboard height and stops listening on close',async()=>{
+ const host=setup(),viewport=new window.EventTarget();
+ Object.assign(viewport,{height:720,offsetTop:0,scale:1});
+ const original=window.visualViewport;
+ window.visualViewport=viewport;
+ const widget=mount(host,{endpoint:'/api'});
+ try{
+  await widget.ready;widget.open();
+  const panel=host.shadowRoot.querySelector('.panel');
+  viewport.height=360;viewport.offsetTop=30;
+  viewport.dispatchEvent(new window.Event('resize'));
+  assert.equal(panel.style.getPropertyValue('--sheet-height'),'360px');
+  assert.equal(panel.style.getPropertyValue('--sheet-top'),'30px');
+  widget.close();viewport.height=720;viewport.dispatchEvent(new window.Event('resize'));
+  assert.equal(panel.style.getPropertyValue('--sheet-height'),'360px');
+ }finally{widget.destroy();window.visualViewport=original;}
+});
