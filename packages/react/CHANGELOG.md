@@ -1,5 +1,12 @@
 # @metanoia/react
 
+## 0.10.0
+
+### Patch Changes
+
+- Updated dependencies [5d16082]
+  - @metanoialabs/widget@0.10.0
+
 ## 0.9.0
 
 ### Patch Changes
