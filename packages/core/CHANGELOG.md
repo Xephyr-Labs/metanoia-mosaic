@@ -1,5 +1,11 @@
 # @metanoia/chatbot
 
+## 0.10.0
+
+### Minor Changes
+
+- 5d16082: Limit recent dialogue to 2,400 estimated tokens by default with a configurable context.historyTokens option. Preserve recent replies and relevant earlier excerpts. Shorten rich formatting instructions and count tool output searches against the same reserve as host results.
+
 ## 0.9.0
 
 ### Minor Changes
